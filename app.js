@@ -125,7 +125,8 @@ const rolePages={'Finance Controller':navs.map(x=>x[0]),'FP&A':['executive','sum
 const roleHome=()=>state.role==='FP&A'?'FP&A Overview':state.role==='Treasury'?'Treasury Overview':'Executive Overview';
 const pageLabel=p=>p==='executive'?roleHome():p==='detail'?'Cash Event Evidence':p==='source'?'Source Document':labels[p]||p;
 // Session history restores view context without rolling back chat or proposal data.
-const journey={entries:[],index:-1,token:Date.now().toString(36)+Math.random().toString(36).slice(2),restoring:false,pending:false};
+const journeySession=Date.now().toString(36)+Math.random().toString(36).slice(2);
+const journey={entries:[],index:-1,session:journeySession,serial:0,token:journeySession+':0',slot:0,restoring:false,pending:false};
 function snapshot(){const {history,assistant,query,answer,nav,organizationGroups,...s}=state;return JSON.parse(JSON.stringify(s))}
 function restoreSnapshot(s){const keep={history:state.history,assistant:state.assistant,query:state.query,answer:state.answer};for(const k of Object.keys(state))if(!Object.prototype.hasOwnProperty.call(keep,k))delete state[k];Object.assign(state,JSON.parse(JSON.stringify(s)),keep,{nav:false})}
 function captureScroll(){return {x:window.scrollX||0,y:window.scrollY||0,tables:Array.from(document.querySelectorAll('main .tablewrap')).map(el=>[el.scrollLeft,el.scrollTop]),chat:document.getElementById('chat-log')?.scrollTop||0}}
@@ -134,29 +135,43 @@ function journeyLabel(s){const page=s.page;if(page==='executive')return s.role==
 function sameSnapshot(a,b){return JSON.stringify(a)===JSON.stringify(b)}
 function navigationStart(push,scroll){
  if(journey.restoring)return;
- if(journey.index<0){journey.index=0;journey.entries=[{snapshot:snapshot(),scroll}];window.history.replaceState({cfi:journey.token,index:0},'');return}
- if(push&&!sameSnapshot(journey.entries[journey.index].snapshot,snapshot())){
-  journey.entries[journey.index].scroll=scroll;journey.entries=journey.entries.slice(0,journey.index+1);journey.index++;journey.entries.push({snapshot:snapshot(),scroll:{x:0,y:0,tables:[],chat:scroll.chat}});window.history.pushState({cfi:journey.token,index:journey.index},'');
+ if(journey.index<0||push==='primary'){
+  // Sidebar and persona navigation start an independent journey without adding a browser-history entry.
+  journey.token=journey.session+':'+(++journey.serial);journey.index=0;journey.pending=false;
+  journey.entries=[{snapshot:snapshot(),scroll:{x:0,y:0,tables:[],chat:scroll.chat},slot:journey.slot}];
+  window.history.replaceState({cfi:journey.token,session:journey.session,index:0,slot:journey.slot},'');return
+ }
+ if(push===true&&!sameSnapshot(journey.entries[journey.index].snapshot,snapshot())){
+  journey.entries[journey.index].scroll=scroll;journey.entries=journey.entries.slice(0,journey.index+1);journey.index++;journey.slot++;journey.entries.push({snapshot:snapshot(),scroll:{x:0,y:0,tables:[],chat:scroll.chat},slot:journey.slot});window.history.pushState({cfi:journey.token,session:journey.session,index:journey.index,slot:journey.slot},'');
  }
 }
 function navigationEnd(){if(!journey.restoring&&journey.index>=0)journey.entries[journey.index].snapshot=snapshot()}
-function jumpJourney(i){if(journey.pending||i<0||i>=journey.entries.length||i===journey.index)return;journey.entries[journey.index].scroll=captureScroll();journey.pending=true;window.history.go(i-journey.index)}
+function jumpJourney(i){if(journey.pending||i<0||i>=journey.entries.length||i===journey.index)return;journey.entries[journey.index].scroll=captureScroll();journey.pending=true;window.history.go(journey.entries[i].slot-journey.slot)}
 function journeyBack(){jumpJourney(journey.index-1)}
 function journeyForward(){jumpJourney(journey.index+1)}
-window.addEventListener('popstate',e=>{let i=e.state?.index;journey.pending=false;if(e.state?.cfi!==journey.token||!Number.isInteger(i)||!journey.entries[i])return;const old=captureScroll();if(journey.index>=0)journey.entries[journey.index].scroll=old;journey.index=i;journey.restoring=true;restoreSnapshot(journey.entries[i].snapshot);render();journey.restoring=false;applyScroll(journey.entries[i].scroll,old.chat)});
+window.addEventListener('popstate',e=>{
+ let i=e.state?.index;journey.pending=false;
+ if(e.state?.cfi!==journey.token||!Number.isInteger(i)||!journey.entries[i]){
+  // Native browser back/forward must not revive a drill-down abandoned by switching primary tabs.
+  if(e.state?.session===journey.session&&Number.isInteger(e.state.slot)&&e.state.slot!==journey.slot){journey.pending=true;window.history.go(journey.slot-e.state.slot)}
+  return
+ }
+ const old=captureScroll();if(journey.index>=0)journey.entries[journey.index].scroll=old;journey.index=i;journey.slot=journey.entries[i].slot;journey.restoring=true;restoreSnapshot(journey.entries[i].snapshot);render();journey.restoring=false;applyScroll(journey.entries[i].scroll,old.chat)
+});
 if('scrollRestoration' in window.history)window.history.scrollRestoration='manual';
 function navTrail(){
  const button=(label,action,enabled)=>'<button class="link" '+(enabled?'onclick="'+action+'"':'disabled aria-disabled="true" style="opacity:.45"')+'>'+esc(label)+'</button>';
  const back=journey.entries[journey.index-1],next=journey.entries[journey.index+1],current=journeyLabel(state),prior=journey.entries.slice(0,journey.index);
- return '<nav aria-label="Navigation history" class="crumb" style="display:flex;flex-direction:column;gap:9px"><div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">'+button('← Back'+(back?' to '+journeyLabel(back.snapshot):''),'journeyBack()',!!back)+button('Forward'+(next?' to '+journeyLabel(next.snapshot):'')+' →','journeyForward()',!!next)+'</div><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><span>Cash Flow Intelligence</span>'+prior.map((e,i)=>'<span aria-hidden="true">›</span>'+button(journeyLabel(e.snapshot),'jumpJourney('+i+')',true)).join('')+'<span aria-hidden="true">›</span><b aria-current="page">'+esc(current)+'</b></div></nav>'
+ return '<nav aria-label="Navigation history" class="crumb" style="display:flex;flex-direction:column;gap:9px">'+((back||next)?'<div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">'+(back?button('← Back to '+journeyLabel(back.snapshot),'journeyBack()',true):'')+(next?button('Forward to '+journeyLabel(next.snapshot)+' →','journeyForward()',true):'')+'</div>':'')+'<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><span>Cash Flow Intelligence</span>'+prior.map((e,i)=>'<span aria-hidden="true">›</span>'+button(journeyLabel(e.snapshot),'jumpJourney('+i+')',true)).join('')+'<span aria-hidden="true">›</span><b aria-current="page">'+esc(current)+'</b></div></nav>'
 }
 function restoreChatOrigin(i){let origin=state.history[i]?.origin;if(!origin)return;if(!sameSnapshot(snapshot(),origin)){restoreSnapshot(origin);render(true);window.scrollTo(0,0)}}
 function returnChatOrigin(i){let origin=state.history[i]?.origin;if(!origin||sameSnapshot(snapshot(),origin))return;let at=journey.entries.findLastIndex((e,j)=>j<journey.index&&sameSnapshot(e.snapshot,origin));if(at>=0)jumpJourney(at);else restoreChatOrigin(i)}
 
-function switchRole(v){if(!roles.includes(v))return;state.role=v;state.metric=v==='FP&A'?'OCF':'Net cash flow';state.analysisDriver=null;state.analysisMonth=null;state.organizationEvidence=null;state.txSort=v==='Treasury'?'date':'impact';state.tab=v==='FP&A'?'Forecast changes':'Cash events';state.driver='All';state.search='';state.reviewer=false;go('executive')}
+function switchRole(v){if(journey.pending||!roles.includes(v)||v===state.role)return;state.role=v;state.metric=v==='FP&A'?'OCF':'Net cash flow';state.analysisDriver=null;state.analysisMonth=null;state.organizationEvidence=null;state.txSort=v==='Treasury'?'date':'impact';state.tab=v==='FP&A'?'Forecast changes':'Cash events';state.driver='All';state.search='';state.reviewer=false;goPrimary('executive')}
 function clearPeriod(){state.drill=null;state.selectedRange=null}
 
-function go(p){if(!['detail','source'].includes(p)&&!rolePages[state.role].includes(p))p='executive';state.page=p;state.nav=false;state.detail=null;render(true);window.scrollTo(0,0)}
+function go(p,mode=true){if(!['detail','source'].includes(p)&&!rolePages[state.role].includes(p))p='executive';state.page=p;state.nav=false;state.detail=null;render(mode);window.scrollTo(0,0)}
+function goPrimary(p){if(journey.pending)return;if(p==='analysis'){state.analysisDriver=null;state.analysisMonth=null;state.organizationEvidence=null}if(p==='daily')clearPeriod();go(p,'primary')}
 function openTx(id){state.back=state.page;state.detail=id;state.page='detail';render(true);window.scrollTo(0,0)}
 function openSource(){if(!state.detail)return;state.page='source';render(true);window.scrollTo(0,0)}
 function focusEntity(id,date){clearPeriod();state.entity=id;state.region=E[id].region;state.country=E[id].country;state.date=date||'2027-06-30';state.fund=Math.ceil(risk(E[id]).gap/5000)*5000;state.fundDate=risk(E[id]).first?.date||START;state.sim=false;go('daily')}
@@ -417,8 +432,8 @@ function chat(){
 }
 function render(push=false){
  hideChartTip();const scroll=captureScroll(),previous=journey.index;navigationStart(push,scroll);
- let side='<aside class="'+(state.nav?'open':'')+'"><small>'+esc(state.role.toUpperCase())+'</small>'+navs.filter(([id])=>rolePages[state.role].includes(id)).map(([id,n])=>btn(id==='executive'?roleHome():n,"go('"+id+"')",state.page===id?'sel':'')).join('')+'<div style="padding:20px 12px;color:#a7c0cb;font-size:12px">Illustrative data · no live integrations</div></aside>',body={executive:execPage,summary,analysis,liquidity,region:org,daily,currency,transactions,detail,source:sourceDocument,accuracy,review}[state.page]();
- document.getElementById('app').innerHTML='<header><button class="navtoggle" onclick="state.nav=!state.nav;render()">☰</button><div class="brand">SIEMENS<span>Healthineers</span></div><div class="headtitle">Cash Flow Intelligence</div><span class="pill warn desktop-only">Demo · Fictional sample data</span><label class="role-select"><span class="sm">Persona</span><select aria-label="Finance persona" onchange="switchRole(this.value)">'+roles.map(r=>'<option '+(state.role===r?'selected':'')+'>'+esc(r)+'</option>').join('')+'</select></label></header>'+side+'<main class="'+(state.assistant?'with-assistant':'')+'">'+body+'<div class="foot">Illustrative roles, sample data and organization mappings · No live ERP, bank or AI integrations. Dates fixed for repeatable demonstration.</div></main>'+chat();navigationEnd();const log=document.getElementById('chat-log');if(log)log.scrollTop=scroll.chat;if(!journey.restoring&&previous===journey.index)applyScroll(scroll);requestAnimationFrame(drawAll);
+ let side='<aside class="'+(state.nav?'open':'')+'"><small>'+esc(state.role.toUpperCase())+'</small>'+navs.filter(([id])=>rolePages[state.role].includes(id)).map(([id,n])=>btn(id==='executive'?roleHome():n,"goPrimary('"+id+"')",state.page===id?'sel':'')).join('')+'<div style="padding:20px 12px;color:#a7c0cb;font-size:12px">Illustrative data · no live integrations</div></aside>',body={executive:execPage,summary,analysis,liquidity,region:org,daily,currency,transactions,detail,source:sourceDocument,accuracy,review}[state.page]();
+ document.getElementById('app').innerHTML='<header><button class="navtoggle" onclick="state.nav=!state.nav;render()">☰</button><div class="brand">SIEMENS<span>Healthineers</span></div><div class="headtitle">Cash Flow Intelligence</div><span class="pill warn desktop-only">Demo · Fictional sample data</span><label class="role-select"><span class="sm">Persona</span><select aria-label="Finance persona" onchange="switchRole(this.value)">'+roles.map(r=>'<option '+(state.role===r?'selected':'')+'>'+esc(r)+'</option>').join('')+'</select></label></header>'+side+'<main class="'+(state.assistant?'with-assistant':'')+'">'+body+'<div class="foot">Illustrative roles, sample data and organization mappings · No live ERP, bank or AI integrations. Dates fixed for repeatable demonstration.</div></main>'+chat();navigationEnd();const log=document.getElementById('chat-log');if(log)log.scrollTop=scroll.chat;if(!journey.restoring&&push!=='primary'&&previous===journey.index)applyScroll(scroll);requestAnimationFrame(drawAll);
 }
 
 window.addEventListener('resize',()=>requestAnimationFrame(drawAll));
